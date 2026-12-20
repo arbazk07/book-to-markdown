@@ -1,107 +1,83 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
 import streamlit as st
-import pypdf
-import ebooklib
-from ebooklib import epub
-from bs4 import BeautifulSoup
-import io
-import zipfile
 
-# ---------------------------------------------------------------------------
-# Conversion Functions
-# ---------------------------------------------------------------------------
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
+from book_to_markdown.converter import (
+    ConversionResult,
+    build_zip_archive,
+    convert_bytes,
+    unique_markdown_names,
+)
 
-def convert_pdf_to_md(file_bytes):
-    pdf_file = io.BytesIO(file_bytes)
-    reader = pypdf.PdfReader(pdf_file)
-    markdown_content = []
-    for i, page in enumerate(reader.pages):
-        text = page.extract_text()
-        if text:
-            markdown_content.append(f"## Page {i+1}\n\n{text}\n")
-    return "\n".join(markdown_content)
-
-
-def convert_epub_to_md(file_bytes):
-    epub_file = io.BytesIO(file_bytes)
-    book = epub.read_epub(epub_file)
-    markdown_content = []
-    for item in book.get_items():
-        if item.get_type() == ebooklib.ITEM_DOCUMENT:
-            soup = BeautifulSoup(item.get_content(), 'html.parser')
-            heading = soup.find(['h1', 'h2', 'h3'])
-            chapter_title = heading.get_text().strip() if heading else "Chapter"
-            paragraphs = [p.get_text().strip()
-                          for p in soup.find_all('p') if p.get_text().strip()]
-            if paragraphs:
-                markdown_content.append(f"# {chapter_title}\n")
-                markdown_content.append("\n\n".join(paragraphs))
-                markdown_content.append("\n---\n")
-    return "\n".join(markdown_content)
-
-# ---------------------------------------------------------------------------
-# Streamlit Web Interface
-# ---------------------------------------------------------------------------
-
-
-st.set_page_config(page_title="Book to Markdown Converter", page_icon="📚")
+st.set_page_config(page_title="Book to Markdown Converter", page_icon="📚", layout="wide")
 st.title("📚 Book to Markdown (.md) Converter")
-st.write("Upload your books, they convert once, and you can download them all together in a single ZIP file.")
+st.write(
+    "Upload `.pdf` or `.epub` files to convert them in spine/page order with preserved Markdown structure, "
+    "preview results, or download everything as a single ZIP."
+)
 
 if "converted_books" not in st.session_state:
-    st.session_state.converted_books = {}
+    st.session_state.converted_books = {}  # filename -> ConversionResult
 
 uploaded_files = st.file_uploader(
     "Choose PDF or EPUB files",
     type=["pdf", "epub"],
-    accept_multiple_files=True
+    accept_multiple_files=True,
 )
 
-if uploaded_files:
-    st.write(f"### Processed Files ({len(uploaded_files)})")
+# Evict stale entries whenever files are removed from the uploader
+active_names = {f.name for f in (uploaded_files or [])}
+for stale in list(st.session_state.converted_books.keys()):
+    if stale not in active_names:
+        del st.session_state.converted_books[stale]
 
-    # Process files
+if uploaded_files:
+    st.subheader(f"Processed Files ({len(uploaded_files)})")
+    name_map = unique_markdown_names([f.name for f in uploaded_files])
+
     for uploaded_file in uploaded_files:
         file_name = uploaded_file.name
-        file_extension = file_name.split(".")[-1].lower()
-
         if file_name not in st.session_state.converted_books:
             with st.spinner(f"Converting {file_name}..."):
                 try:
-                    file_bytes = uploaded_file.read()
-                    if file_extension == "pdf":
-                        md_text = convert_pdf_to_md(file_bytes)
-                    elif file_extension == "epub":
-                        md_text = convert_epub_to_md(file_bytes)
-                    else:
-                        continue
-
-                    st.session_state.converted_books[file_name] = md_text
-                except Exception as e:
-                    st.error(f"❌ Error processing {file_name}: {str(e)}")
+                    result = convert_bytes(file_name, uploaded_file.getvalue())
+                    st.session_state.converted_books[file_name] = result
+                except Exception as exc:
+                    st.error(f"Error processing {file_name}: {exc}")
                     continue
 
-        if file_name in st.session_state.converted_books:
-            st.success(f"✅ Processed: {file_name}")
+        result: ConversionResult = st.session_state.converted_books[file_name]
+        st.success(f"Converted `{file_name}` -> `{name_map[file_name]}` ({result.section_count} section(s))")
+        for warn in result.warnings:
+            st.warning(f"{file_name}: {warn}")
 
-    st.write("---")
+        col1, col2 = st.columns([4, 1])
+        with col1:
+            with st.expander(f"Preview {name_map[file_name]}"):
+                st.markdown(result.markdown[:4000] + ("\n\n...(preview truncated)" if len(result.markdown) > 4000 else ""))
+        with col2:
+            st.download_button(
+                label="Download .md",
+                data=result.markdown.encode("utf-8"),
+                file_name=name_map[file_name],
+                mime="text/markdown",
+                key=f"dl_{file_name}",
+            )
 
-    # ---------------------------------------------------------------------------
-    # Zip Creation & Bulk Download Button
-    # ---------------------------------------------------------------------------
     if st.session_state.converted_books:
-        # Create an in-memory zip file
-        zip_buffer = io.BytesIO()
-        with zipfile.ZipFile(zip_buffer, "a", zipfile.ZIP_DEFLATED, False) as zip_file:
-            for name, content in st.session_state.converted_books.items():
-                new_filename = name.rsplit(".", 1)[0] + ".md"
-                zip_file.writestr(new_filename, content)
-
-        st.write("### 🎉 All files ready!")
+        st.divider()
+        zip_bytes = build_zip_archive(
+            {name: res.markdown for name, res in st.session_state.converted_books.items()}
+        )
         st.download_button(
-            label="⚡ Download All Converted Files (.zip)",
-            data=zip_buffer.getvalue(),
+            label="Download All Converted Files (.zip)",
+            data=zip_bytes,
             file_name="converted_markdown_books.zip",
             mime="application/zip",
-            use_container_width=True  # Makes the button huge and easy to click
+            use_container_width=True,
         )
