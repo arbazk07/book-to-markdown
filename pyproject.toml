@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "book-to-markdown"
+version = "0.2.0"
+description = "Batch PDF & EPUB to Markdown converter with Streamlit UI and CLI"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "streamlit>=1.35.0",
+  "pypdf>=4.0.0",
+  "EbookLib>=0.18",
+  "beautifulsoup4>=4.12.0",
+  "markdownify>=0.13.1",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8.2.0", "ruff>=0.6.0"]
+
+[project.scripts]
+book2md = "book_to_markdown.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
